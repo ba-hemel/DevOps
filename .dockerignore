@@ -1,0 +1,52 @@
+# Keep the build context minimal: only manifests, src/ and docker/ are needed.
+# A smaller context means faster builds and no chance of leaking local state
+# into the image.
+
+# Dependencies are installed inside the image via `npm ci`
+node_modules
+npm-debug.log*
+yarn-error.log*
+.npm
+
+# Tests and CI config never belong in the runtime image
+test
+scripts
+.github
+.github/workflows
+.github/dependabot.yml
+.gitlab-ci.yml
+Jenkinsfile
+.git
+.gitignore
+.gitattributes
+
+# Dev-only tooling config, used by CI but never by the container
+eslint.config.js
+.c8rc.json
+
+# Local environment / secrets
+.env
+.env.*
+*.pem
+*.key
+*.crt
+
+# Build and editor noise
+Dockerfile
+.dockerignore
+docker-compose.yml
+compose.yaml
+README.md
+LICENSE
+*.md
+.vscode
+.idea
+coverage
+.nyc_output
+*.log
+.DS_Store
+Thumbs.db
+
+# Ad-hoc scratch dirs
+.measure
+tmp

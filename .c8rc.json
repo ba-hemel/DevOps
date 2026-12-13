@@ -1,0 +1,12 @@
+{
+  "all": true,
+  "include": ["src/**/*.js"],
+  "exclude": ["test/**", "docker/**", "eslint.config.js"],
+  "reporter": ["text", "lcov", "json-summary"],
+  "report-dir": "coverage",
+  "check-coverage": true,
+  "lines": 90,
+  "functions": 90,
+  "branches": 85,
+  "statements": 90
+}

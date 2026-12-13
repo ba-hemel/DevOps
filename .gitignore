@@ -1,0 +1,26 @@
+node_modules/
+npm-debug.log*
+.env
+.env.local
+.env.*.local
+*.log
+
+# Test and coverage output
+coverage/
+.nyc_output/
+
+# Build output
+dist/
+build/
+
+# Editor / OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Scanner output, if run locally
+trivy-report.txt
+trivy-results.sarif
+trivy-release.sarif
+

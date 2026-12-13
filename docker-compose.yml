@@ -1,0 +1,98 @@
+# docker-compose.yml — local runtime for devops-task-service.
+#
+#   docker compose up -d --build      start (builds the image first)
+#   docker compose ps                 health column reflects the HEALTHCHECK
+#   docker compose logs -f            structured JSON access logs on stdout
+#   docker compose down               stop and remove
+#
+# The container listens on 3000 internally (see EXPOSE in the Dockerfile);
+# 8080 is the host-facing port, so the service is at http://localhost:8080.
+#
+# Note: resource limits use the `deploy` key, which Compose v2 applies when
+# running a plain `docker compose up` (no Swarm needed). The older
+# `mem_limit`/`cpus` keys are deliberately not duplicated — mixing both makes
+# Compose pick one silently and is a common source of "my limits do nothing".
+
+name: devops-task
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: devops-task-service:1.0.0
+
+    container_name: devops-task-app
+
+    # All configuration comes from the environment (src/config.js).
+    # Values are overridable from the shell or a .env file next to this file.
+    environment:
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      LOG_LEVEL: "${LOG_LEVEL:-debug}"
+      ENVIRONMENT: "${ENVIRONMENT:-local}"
+      APP_VERSION: "${APP_VERSION:-1.0.0}"
+      SERVICE_NAME: "devops-task-service"
+      # Must stay below stop_grace_period, otherwise Docker kills the process
+      # mid-drain and the graceful shutdown logs never complete.
+      SHUTDOWN_TIMEOUT_MS: "8000"
+      HEALTHCHECK_TIMEOUT_MS: "2000"
+      # Heap cap must be below the container memory limit below, otherwise the
+      # kernel OOM-kills the container instead of Node garbage-collecting.
+      # 256M limit - ~40M RSS overhead - margin => 160M old space.
+      NODE_OPTIONS: "--max-old-space-size=160"
+
+    ports:
+      # host:container — 8080 on the host, 3000 in the container.
+      - "8080:3000"
+
+    # Restart on crash and on daemon restart, but not when you stop it
+    # yourself with `docker compose stop`/`down` (that would loop forever).
+    restart: unless-stopped
+
+    # The image already defines a HEALTHCHECK; it is repeated here so the
+    # settings are visible and tunable without rebuilding, and so `docker
+    # compose ps` reports health for anyone reading only this file.
+    # start_period covers Node boot so the container is not marked unhealthy
+    # during the first seconds.
+    healthcheck:
+      test: ["CMD", "/nodejs/bin/node", "/app/healthcheck.js"]
+      interval: 30s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+
+    # Hard ceiling + reservation. Tuned for a hello-world-class Node service:
+    # 0.5 CPU and 256 MiB is ample headroom over a ~40 MiB idle RSS.
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+        reservations:
+          cpus: "0.05"
+          memory: 64M
+
+    # Give the app its full drain window plus a margin for SIGTERM handling.
+    # Must exceed SHUTDOWN_TIMEOUT_MS above (8s) — 15s gives 7s of slack.
+    stop_grace_period: 15s
+
+    # PID 1 here is Node itself; `init` adds a tiny init process that reaps
+    # zombies and forwards signals, which is cheap insurance.
+    init: true
+
+    # Read-only root filesystem: the app writes nothing to disk. Anything the
+    # Node runtime wants in /tmp gets an in-memory filesystem instead.
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+
+    security_opt:
+      - no-new-privileges:true
+
+    # Bound the log file so a long local session cannot fill the disk.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
