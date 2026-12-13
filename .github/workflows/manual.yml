@@ -1,32 +1,188 @@
-# This is a basic workflow that is manually triggered
 
-name: Manual workflow
+name: CI/CD Pipeline
 
-# Controls when the action will run. Workflow runs when manually triggered using the UI
-# or API.
 on:
-  workflow_dispatch:
-    # Inputs the workflow accepts.
-    inputs:
-      name:
-        # Friendly description to be shown in the UI instead of 'name'
-        description: 'Person to greet'
-        # Default value if no value is explicitly provided
-        default: 'World'
-        # Input has to be provided for the workflow to run
-        required: true
-        # The data type of the input
-        type: string
+  pull_request:
+    branches:
+      - main
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  packages: write
+  security-events: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
 jobs:
-  # This workflow contains a single job called "greet"
-  greet:
-    # The type of runner that the job will run on
+
+  # ==========================================
+  # JOB 1: CODE QUALITY AND UNIT TESTS
+  # ==========================================
+  code-quality:
+    name: Code Linting and Unit Tests
     runs-on: ubuntu-latest
 
-    # Steps represent a sequence of tasks that will be executed as part of the job
     steps:
-    # Runs a single command using the runners shell
-    - name: Send greeting
-      run: echo "Hello ${{ inputs.name }}"
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run Unit Tests and Generate Coverage
+        run: npm test -- --coverage
+
+      - name: Upload Coverage Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-coverage-report
+          path: coverage/
+          if-no-files-found: ignore
+          retention-days: 7
+
+
+  # ==========================================
+  # JOB 2: DOCKERFILE AND SHELL SCRIPT LINTING
+  # ==========================================
+  infrastructure-lint:
+    name: Dockerfile and Shell Script Linting
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Dockerfile Linting with Hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: warning
+
+      - name: Shell Script Linting with ShellCheck
+        run: |
+          mapfile -t scripts < <(
+            find . -type f -name "*.sh" \
+              -not -path "./.git/*"
+          )
+
+          if [ ${#scripts[@]} -gt 0 ]; then
+            shellcheck "${scripts[@]}"
+          else
+            echo "No shell scripts found. Skipping ShellCheck."
+          fi
+
+
+  # ==========================================
+  # JOB 3: DOCKER BUILD AND VULNERABILITY SCAN
+  # ==========================================
+  security-scan:
+    name: Docker Build and Trivy Security Scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: devops-assessment:pr-${{ github.event.pull_request.number || github.sha }}
+          cache-from: type=gha
+
+      - name: Scan Image with Trivy
+        uses: aquasecurity/trivy-action@0.33.1
+        with:
+          image-ref: devops-assessment:pr-${{ github.event.pull_request.number || github.sha }}
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL
+
+
+  # ==========================================
+  # JOB 4: MULTI-ARCHITECTURE BUILD AND PUSH
+  # ==========================================
+  docker-publish:
+    name: Build and Publish Multi-Architecture Image
+    runs-on: ubuntu-latest
+
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    needs:
+      - code-quality
+      - infrastructure-lint
+      - security-scan
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Get Semantic Version
+        id: version
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid semantic version: $VERSION"
+            exit 1
+          fi
+
+          echo "version=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Semantic version: v${VERSION}"
+
+      - name: Generate Image Metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=${{ steps.version.outputs.version }}
+            type=sha,format=long
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and Push Multi-Architecture Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Display Published Image
+        run: |
+          echo "Successfully published Docker images:"
+          echo "${{ steps.meta.outputs.tags }}"
